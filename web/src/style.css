@@ -1,0 +1,115 @@
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Segoe UI', 'Tahoma', sans-serif;
+  --color-ink: #1d1a16;
+  --color-muted: #6f685f;
+  --color-paper: #f3efe6;
+  --color-card: #fffdf8;
+  --color-line: #e3dacb;
+  --color-forest: #1b2c24;
+  --color-forest-2: #24362d;
+  --color-gold: #a67c3d;
+  --color-ok: #1d6b43;
+  --color-warn: #8a5810;
+  --color-bad: #8e3030;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button,
+a,
+select,
+summary,
+[role='button'],
+input[type='checkbox'],
+input[type='radio'],
+label:has(> input[type='checkbox']),
+label:has(> input[type='radio']) {
+  cursor: pointer;
+}
+
+button:disabled,
+select:disabled,
+input:disabled {
+  cursor: not-allowed;
+}
+
+.ledger {
+  width: 100%;
+  border-collapse: collapse;
+  background: var(--color-card);
+  border: 1px solid var(--color-line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.ledger th {
+  background: #24362d;
+  color: #f4efe6;
+  font-weight: 600;
+  padding: 10px 12px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.ledger td {
+  padding: 10px 12px;
+  border-top: 1px solid #e4dccb;
+  vertical-align: middle;
+}
+
+.ledger tbody tr:nth-child(even) {
+  background: #f6f2e9;
+}
+
+.ledger .num {
+  font-family: Consolas, 'Courier New', monospace;
+  direction: ltr;
+  text-align: right;
+}
+
+.mark {
+  display: inline-block;
+  min-width: 4.5rem;
+  text-align: center;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.85rem;
+}
+
+.mark-ok,
+.mark-good {
+  background: #e7f4ec;
+  color: #1d6b43;
+}
+
+.mark-low {
+  background: #f8edd4;
+  color: #8a5810;
+}
+
+.mark-out,
+.mark-bad {
+  background: #f8e6e3;
+  color: #8e3030;
+}
+
+.mark-inactive {
+  background: #ece7de;
+  color: #5c564e;
+}

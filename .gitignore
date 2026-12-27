@@ -1,0 +1,13 @@
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+*.db
+data/
+build/
+dist/
+AnasAccounts.exe
+AnasAccounts.old.exe
+AnasAccounts-Setup.exe
+web/node_modules/
+web/dist/
