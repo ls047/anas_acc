@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
@@ -18,7 +17,7 @@ bearer = HTTPBearer(auto_error=False)
 
 
 def get_conn():
-    conn = connect(os.environ.get("ANAS_DB") or database_path(), seed=True)
+    conn = connect(database_path(), seed=True)
     try:
         yield conn
     finally:
