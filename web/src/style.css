@@ -19,6 +19,7 @@ html,
 body,
 #app {
   height: 100%;
+  max-width: 100%;
   overflow: hidden;
   background: var(--color-paper);
   color: var(--color-ink);
@@ -110,12 +111,15 @@ input:disabled {
 
 .ledger-scroll {
   width: 100%;
-  overflow-x: auto;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .list-pane {
   max-height: min(32rem, calc(100dvh - 14rem));
-  overflow: auto;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
   border: 1px solid var(--color-line);
   border-radius: 8px;
   background: var(--color-card);
@@ -128,36 +132,37 @@ input:disabled {
 
 .ledger {
   width: 100%;
-  min-width: max-content;
+  max-width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   background: var(--color-card);
   border: 1px solid var(--color-line);
   border-radius: 8px;
-  table-layout: auto;
+}
+
+.ledger th,
+.ledger td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  vertical-align: middle;
+  padding: 8px 8px;
 }
 
 .ledger th {
   background: #24362d;
   color: #f4efe6;
   font-weight: 600;
-  padding: 10px 12px;
-  text-align: right;
-  white-space: nowrap;
 }
 
 .ledger td {
-  padding: 10px 12px;
   border-top: 1px solid #e4dccb;
-  vertical-align: middle;
-  white-space: nowrap;
 }
 
 .ledger .clip {
-  max-width: 18rem;
-  min-width: 8rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: none;
+  min-width: 0;
 }
 
 .ledger-matrix th:first-child,
@@ -165,8 +170,9 @@ input:disabled {
   position: sticky;
   right: 0;
   z-index: 2;
-  min-width: 12rem;
-  max-width: 18rem;
+  width: 22%;
+  min-width: 0;
+  max-width: none;
   box-shadow: -6px 0 8px -6px rgba(36, 54, 45, 0.18);
 }
 
@@ -202,16 +208,20 @@ input:disabled {
   font-family: Consolas, 'Courier New', monospace;
   direction: ltr;
   text-align: right;
-  min-width: 5.5rem;
+  min-width: 0;
+  font-size: 0.9em;
 }
 
 .mark {
   display: inline-block;
-  min-width: 4.5rem;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-align: center;
   border-radius: 999px;
-  padding: 2px 10px;
-  font-size: 0.85rem;
+  padding: 2px 8px;
+  font-size: 0.8rem;
 }
 
 .mark-ok,
