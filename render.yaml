@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: anas-acc-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-api.txt
+    startCommand: python run_api.py
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PYTHON_VERSION
+        value: "3.13.5"
+      - key: ANAS_DB
+        value: /opt/render/project/src/data/anas_accounts.db

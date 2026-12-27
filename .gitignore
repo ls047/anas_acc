@@ -11,3 +11,4 @@ AnasAccounts.old.exe
 AnasAccounts-Setup.exe
 web/node_modules/
 web/dist/
+tools/*.exe
