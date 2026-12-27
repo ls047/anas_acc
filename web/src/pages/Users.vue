@@ -2,10 +2,12 @@
 import { onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import Modal from '@/components/Modal.vue'
-import { get, patch, post } from '@/lib/api'
+import TableSkeleton from '@/components/TableSkeleton.vue'
+import InfiniteLoader from '@/components/InfiniteLoader.vue'
+import { useRemoteList } from '@/composables/useRemoteList'
+import { get, getItems, patch, post, query, type Page } from '@/lib/api'
 import type { Role, Store, User } from '@/stores/session'
 
-const rows = ref<User[]>([])
 const roles = ref<Role[]>([])
 const stores = ref<Store[]>([])
 const open = ref(false)
@@ -20,10 +22,14 @@ const form = reactive({
   active: true,
 })
 
+const { items, hasMore, busy, loading, pageSize, total, reload, loadMore } = useRemoteList((page, pageSize) =>
+  get<Page<User>>(`/api/users${query({ page, page_size: pageSize })}`),
+)
+
 async function load() {
-  rows.value = await get<User[]>('/api/users')
+  await reload()
   roles.value = await get<Role[]>('/api/roles')
-  stores.value = await get<Store[]>('/api/stores')
+  stores.value = await getItems<Store>(`/api/stores`)
 }
 
 function isSuper(row: User): boolean {
@@ -98,7 +104,8 @@ onMounted(load)
 <template>
   <PageHeader title="المستخدمون" lede="حدد الدور والفروع التي يعمل عليها. الكاشير يرى ويبيع في فروعه فقط." />
   <button class="mb-3 rounded-full bg-forest px-4 py-2 text-[#f6f1e7]" type="button" @click="start()">مستخدم جديد</button>
-  <table class="ledger">
+  <TableSkeleton v-if="loading" :columns="6" />
+  <table v-else class="ledger">
     <thead>
       <tr>
         <th>الاسم</th>
@@ -110,11 +117,11 @@ onMounted(load)
       </tr>
     </thead>
     <tbody>
-      <tr v-for="row in rows" :key="row.id">
-        <td class="font-semibold">{{ row.display_name }}</td>
-        <td>{{ row.username }}</td>
-        <td>{{ row.roles.map((role) => role.name).join('، ') }}</td>
-        <td>{{ storeLabel(row) }}</td>
+      <tr v-for="row in items" :key="row.id">
+        <td class="clip font-semibold" :title="row.display_name">{{ row.display_name }}</td>
+        <td class="clip">{{ row.username }}</td>
+        <td class="clip" :title="row.roles.map((role) => role.name).join('، ')">{{ row.roles.map((role) => role.name).join('، ') }}</td>
+        <td class="clip" :title="storeLabel(row)">{{ storeLabel(row) }}</td>
         <td>
           <span class="mark" :class="row.active ? 'mark-ok' : 'mark-inactive'">{{ row.active ? 'نشط' : 'متوقف' }}</span>
         </td>
@@ -125,6 +132,14 @@ onMounted(load)
       </tr>
     </tbody>
   </table>
+  <InfiniteLoader
+    v-if="!loading"
+    :has-more="hasMore"
+    :busy="busy"
+    :shown="items.length"
+    :total="total"
+    @more="loadMore"
+  />
   <Modal v-if="open" :title="editing ? 'تعديل مستخدم' : 'مستخدم جديد'" @close="open = false">
     <p v-if="error" class="mb-3 text-bad">{{ error }}</p>
     <div class="grid gap-3">

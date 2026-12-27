@@ -14,6 +14,7 @@ from accounting.access import (
     create_role,
     create_user,
     delete_role,
+    count_users,
     list_permissions,
     list_roles,
     list_users,
@@ -27,6 +28,11 @@ from accounting.books import (
     EXPENSE_CATEGORIES,
     add_expense,
     adjust_stock,
+    count_adjustments,
+    count_expenses,
+    count_purchases,
+    count_sales,
+    count_transfers,
     delete_expense,
     get_purchase,
     get_sale,
@@ -35,11 +41,16 @@ from accounting.books import (
     list_purchases,
     list_sales,
     list_transfers,
+    purchase_facets,
     receive_purchase,
     record_sale,
+    sale_facets,
     transfer_stock,
 )
 from accounting.catalog import (
+    count_products,
+    count_recent_prices,
+    count_suppliers,
     create_product,
     create_store,
     create_supplier,
@@ -58,18 +69,46 @@ from accounting.catalog import (
 from accounting.config import APP_NAME, APP_TAGLINE, CURRENCY_CODE, CURRENCY_SYMBOL
 from accounting.database import is_demo
 from accounting.errors import LedgerError
+from accounting.paging import page_payload, parse_page
 from accounting.reports import (
     build_report,
+    count_inventory_rows,
+    count_product_performance,
+    count_supplier_spend,
     inventory_rows,
     inventory_value,
     low_stock,
     month_to_date,
+    product_performance,
     profit_and_loss,
+    supplier_spend,
 )
 from api.deps import current_user, get_conn, ledger_error, make_token, require
 from api.payload import dump
 
 app = FastAPI(title=APP_NAME, version="1.0")
+
+
+def _paged(
+    page: int = Query(1, ge=1),
+    page_size: int | None = Query(default=None, ge=1, le=10000),
+    lookup: bool = False,
+) -> tuple[int, int, int]:
+    return parse_page(page, page_size, lookup=lookup)
+
+
+def _report_dates(start: str | None, end: str | None) -> tuple[date, date]:
+    first, last = month_to_date()
+    try:
+        start_date = date.fromisoformat(start) if start else first
+        end_date = date.fromisoformat(end) if end else last
+    except ValueError as exc:
+        raise HTTPException(400, "تاريخ غير صالح.") from exc
+    if start_date > end_date:
+        raise HTTPException(400, "تاريخ البداية يجب أن يكون قبل تاريخ النهاية أو في اليوم نفسه.")
+    return start_date, end_date
+
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -280,8 +319,13 @@ def remove_role(role_id: int, user=Depends(require("roles.manage")), conn=Depend
 
 
 @app.get("/api/users")
-def users(user=Depends(require("users.manage")), conn=Depends(get_conn)):
-    return dump(list_users(conn))
+def users(
+    paging: tuple[int, int, int] = Depends(_paged),
+    user=Depends(require("users.manage")),
+    conn=Depends(get_conn),
+):
+    page, size, offset = paging
+    return dump(page_payload(list_users(conn, limit=size, offset=offset), count_users(conn), page, size))
 
 
 @app.post("/api/users")
@@ -389,6 +433,7 @@ def products(
     search: str = "",
     active_only: bool = False,
     store_id: int | None = None,
+    paging: tuple[int, int, int] = Depends(_paged),
     user=Depends(require("products.read")),
     conn=Depends(get_conn),
 ):
@@ -397,7 +442,11 @@ def products(
             assert_store_access(user, store_id)
     except LedgerError as exc:
         raise ledger_error(exc) from exc
-    return dump(list_products(conn, search=search, active_only=active_only, store_id=store_id))
+    page, size, offset = paging
+    items = list_products(
+        conn, search=search, active_only=active_only, store_id=store_id, limit=size, offset=offset
+    )
+    return dump(page_payload(items, count_products(conn, search=search, active_only=active_only), page, size))
 
 
 @app.post("/api/products")
@@ -457,8 +506,15 @@ def product_one(product_id: int, user=Depends(require("products.read")), conn=De
 
 
 @app.get("/api/suppliers")
-def suppliers(active_only: bool = False, user=Depends(require("suppliers.read")), conn=Depends(get_conn)):
-    return dump(list_suppliers(conn, active_only=active_only))
+def suppliers(
+    active_only: bool = False,
+    paging: tuple[int, int, int] = Depends(_paged),
+    user=Depends(require("suppliers.read")),
+    conn=Depends(get_conn),
+):
+    page, size, offset = paging
+    items = list_suppliers(conn, active_only=active_only, limit=size, offset=offset)
+    return dump(page_payload(items, count_suppliers(conn, active_only=active_only), page, size))
 
 
 @app.post("/api/suppliers")
@@ -500,8 +556,24 @@ def edit_supplier(
 
 
 @app.get("/api/prices")
-def prices(user=Depends(require("prices.read")), conn=Depends(get_conn)):
-    return dump({"matrix": price_matrix(conn), "recent": recent_prices(conn)})
+def prices(
+    part: str = "",
+    paging: tuple[int, int, int] = Depends(_paged),
+    user=Depends(require("prices.read")),
+    conn=Depends(get_conn),
+):
+    page, size, offset = paging
+    if part == "recent":
+        return dump(
+            page_payload(recent_prices(conn, limit=size, offset=offset), count_recent_prices(conn), page, size)
+        )
+    matrix = price_matrix(conn, limit=size, offset=offset)
+    return dump(
+        {
+            "suppliers": matrix["suppliers"],
+            **page_payload(matrix["rows"], matrix["total"], page, size),
+        }
+    )
 
 
 @app.post("/api/prices")
@@ -520,8 +592,42 @@ def add_price(body: PriceBody, user=Depends(require("prices.write")), conn=Depen
 
 
 @app.get("/api/purchases")
-def purchases(user=Depends(require("purchases.read")), conn=Depends(get_conn)):
-    return dump(list_purchases(conn, store_ids=allowed_store_ids(user)))
+def purchases(
+    q: str = "",
+    store: str = "",
+    supplier: str = "",
+    start: str = "",
+    end: str = "",
+    min_amount: str = "",
+    max_amount: str = "",
+    min_lines: str = "",
+    paging: tuple[int, int, int] = Depends(_paged),
+    user=Depends(require("purchases.read")),
+    conn=Depends(get_conn),
+):
+    scope = allowed_store_ids(user)
+    page, size, offset = paging
+    filters = {
+        "store_ids": scope,
+        "q": q,
+        "store": store,
+        "supplier": supplier,
+        "start": start,
+        "end": end,
+        "min_amount": min_amount,
+        "max_amount": max_amount,
+        "min_lines": min_lines,
+    }
+    items = list_purchases(conn, limit=size, offset=offset, **filters)
+    return dump(
+        page_payload(
+            items,
+            count_purchases(conn, **filters),
+            page,
+            size,
+            facets=purchase_facets(conn, store_ids=scope),
+        )
+    )
 
 
 @app.get("/api/purchases/{purchase_id}")
@@ -554,8 +660,42 @@ def add_purchase(body: PurchaseBody, user=Depends(require("purchases.write")), c
 
 
 @app.get("/api/sales")
-def sales(user=Depends(require("sales.read")), conn=Depends(get_conn)):
-    return dump(list_sales(conn, store_ids=allowed_store_ids(user)))
+def sales(
+    q: str = "",
+    store: str = "",
+    customer: str = "",
+    start: str = "",
+    end: str = "",
+    min_amount: str = "",
+    max_amount: str = "",
+    profit: str = "",
+    paging: tuple[int, int, int] = Depends(_paged),
+    user=Depends(require("sales.read")),
+    conn=Depends(get_conn),
+):
+    scope = allowed_store_ids(user)
+    page, size, offset = paging
+    filters = {
+        "store_ids": scope,
+        "q": q,
+        "store": store,
+        "customer": customer,
+        "start": start,
+        "end": end,
+        "min_amount": min_amount,
+        "max_amount": max_amount,
+        "profit": profit,
+    }
+    items = list_sales(conn, limit=size, offset=offset, **filters)
+    return dump(
+        page_payload(
+            items,
+            count_sales(conn, **filters),
+            page,
+            size,
+            facets=sale_facets(conn, store_ids=scope),
+        )
+    )
 
 
 @app.get("/api/sales/{sale_id}")
@@ -588,20 +728,38 @@ def add_sale(body: SaleBody, user=Depends(require("sales.write")), conn=Depends(
 
 
 @app.get("/api/stock")
-def stock(store_id: int | None = None, user=Depends(require("stock.read")), conn=Depends(get_conn)):
+def stock(
+    store_id: int | None = None,
+    part: str = "",
+    paging: tuple[int, int, int] = Depends(_paged),
+    user=Depends(require("stock.read")),
+    conn=Depends(get_conn),
+):
     scope = allowed_store_ids(user)
+    page, size, offset = paging
+    if part == "history":
+        items = list_adjustments(conn, limit=size, offset=offset, store_ids=scope)
+        return dump(page_payload(items, count_adjustments(conn, store_ids=scope), page, size))
     try:
         if store_id is not None:
             assert_store_access(user, store_id)
     except LedgerError as exc:
         raise ledger_error(exc) from exc
-    return dump(
-        {
-            "products": inventory_rows(conn, store_id, store_ids=None if store_id is not None else scope),
-            "adjustments": list_adjustments(conn, store_ids=scope),
-            "transfers": list_transfers(conn, store_ids=scope),
-        }
-    )
+    scoped = None if store_id is not None else scope
+    items = inventory_rows(conn, store_id, store_ids=scoped, limit=size, offset=offset)
+    return dump(page_payload(items, count_inventory_rows(conn, store_id, scoped), page, size))
+
+
+@app.get("/api/stock/adjustments")
+def stock_history(
+    paging: tuple[int, int, int] = Depends(_paged),
+    user=Depends(require("stock.read")),
+    conn=Depends(get_conn),
+):
+    scope = allowed_store_ids(user)
+    page, size, offset = paging
+    items = list_adjustments(conn, limit=size, offset=offset, store_ids=scope)
+    return dump(page_payload(items, count_adjustments(conn, store_ids=scope), page, size))
 
 
 @app.post("/api/stock/adjustments")
@@ -623,8 +781,15 @@ def add_adjust(body: AdjustBody, user=Depends(require("stock.write")), conn=Depe
 
 
 @app.get("/api/transfers")
-def transfers(user=Depends(require("stock.read")), conn=Depends(get_conn)):
-    return dump(list_transfers(conn, store_ids=allowed_store_ids(user)))
+def transfers(
+    paging: tuple[int, int, int] = Depends(_paged),
+    user=Depends(require("stock.read")),
+    conn=Depends(get_conn),
+):
+    scope = allowed_store_ids(user)
+    page, size, offset = paging
+    items = list_transfers(conn, limit=size, offset=offset, store_ids=scope)
+    return dump(page_payload(items, count_transfers(conn, store_ids=scope), page, size))
 
 
 @app.post("/api/transfers")
@@ -645,8 +810,13 @@ def add_transfer(body: TransferBody, user=Depends(require("stock.transfer")), co
 
 
 @app.get("/api/expenses")
-def expenses(user=Depends(require("expenses.read")), conn=Depends(get_conn)):
-    return dump(list_expenses(conn))
+def expenses(
+    paging: tuple[int, int, int] = Depends(_paged),
+    user=Depends(require("expenses.read")),
+    conn=Depends(get_conn),
+):
+    page, size, offset = paging
+    return dump(page_payload(list_expenses(conn, limit=size, offset=offset), count_expenses(conn), page, size))
 
 
 @app.post("/api/expenses")
@@ -677,15 +847,25 @@ def remove_exp(expense_id: int, user=Depends(require("expenses.write")), conn=De
 def reports(
     start: str | None = Query(default=None),
     end: str | None = Query(default=None),
+    table: str | None = Query(default=None),
+    paging: tuple[int, int, int] = Depends(_paged),
     user=Depends(require("reports.read")),
     conn=Depends(get_conn),
 ):
-    first, last = month_to_date()
-    try:
-        start_date = date.fromisoformat(start) if start else first
-        end_date = date.fromisoformat(end) if end else last
-    except ValueError as exc:
-        raise HTTPException(400, "تاريخ غير صالح.") from exc
-    if start_date > end_date:
-        raise HTTPException(400, "تاريخ البداية يجب أن يكون قبل تاريخ النهاية أو في اليوم نفسه.")
-    return dump(build_report(conn, start_date, end_date))
+    start_date, end_date = _report_dates(start, end)
+    if not table:
+        return dump(build_report(conn, start_date, end_date, include_tables=False))
+    page, size, offset = paging
+    if table == "products":
+        pnl = profit_and_loss(conn, start_date, end_date)
+        items = product_performance(
+            conn, start_date, end_date, limit=size, offset=offset, revenue_total=pnl["revenue"]
+        )
+        return dump(page_payload(items, count_product_performance(conn, start_date, end_date), page, size))
+    if table == "inventory":
+        items = inventory_rows(conn, limit=size, offset=offset)
+        return dump(page_payload(items, count_inventory_rows(conn), page, size))
+    if table == "suppliers":
+        items = supplier_spend(conn, start_date, end_date, limit=size, offset=offset)
+        return dump(page_payload(items, count_supplier_spend(conn, start_date, end_date), page, size))
+    raise HTTPException(400, "جدول تقرير غير معروف.")

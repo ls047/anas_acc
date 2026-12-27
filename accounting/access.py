@@ -193,10 +193,17 @@ def authenticate(conn: sqlite3.Connection, username: object, password: str) -> d
     return _user_dict(conn, row)
 
 
-def list_users(conn: sqlite3.Connection) -> list[dict]:
-    rows = conn.execute(
-        "SELECT id, username, display_name, active, created_at FROM users ORDER BY username"
-    )
+def count_users(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"])
+
+
+def list_users(conn: sqlite3.Connection, *, limit: int | None = None, offset: int = 0) -> list[dict]:
+    sql = "SELECT id, username, display_name, active, created_at FROM users ORDER BY username"
+    params: list[object] = []
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+    rows = conn.execute(sql, params)
     return [_user_dict(conn, row) for row in rows]
 
 

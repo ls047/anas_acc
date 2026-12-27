@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import Modal from '@/components/Modal.vue'
+import RecordModal from '@/components/RecordModal.vue'
 import ScanBox from '@/components/ScanBox.vue'
-import { get, post } from '@/lib/api'
+import TableSkeleton from '@/components/TableSkeleton.vue'
+import InfiniteLoader from '@/components/InfiniteLoader.vue'
+import ReportFold from '@/components/ReportFold.vue'
+import { useRemoteList } from '@/composables/useRemoteList'
+import { get, getItems, post, query, type Page } from '@/lib/api'
 import { arabicDate, money, productLabel, qty, STATUS, today } from '@/lib/format'
 import { useSession } from '@/stores/session'
 
@@ -13,6 +18,7 @@ type Product = {
   brand?: string
   size?: string
   color?: string
+  store_id?: number
   store_name?: string
   on_hand: string
   unit: string
@@ -33,11 +39,11 @@ type Adjustment = {
 }
 
 const session = useSession()
-const products = ref<Product[]>([])
-const history = ref<Adjustment[]>([])
 const reasons = ref<string[]>([])
 const open = ref(false)
 const error = ref('')
+const boot = ref(true)
+const viewed = ref<Product | null>(null)
 const catalog = ref<{ id: number; name: string; color?: string; size?: string }[]>([])
 const form = reactive({
   product_id: 0,
@@ -49,14 +55,52 @@ const form = reactive({
   unit_cost: '',
 })
 
+const {
+  items: stockItems,
+  hasMore: stockHasMore,
+  busy: stockBusy,
+  loading: stockLoading,
+  pageSize: stockPageSize,
+  total: stockTotal,
+  reload: reloadStock,
+  loadMore: loadMoreStock,
+  error: stockError,
+} = useRemoteList((page, pageSize) => get<Page<Product>>(`/api/stock${query({ page, page_size: pageSize })}`))
+const historyItems = ref<Adjustment[]>([])
+const historyLoading = ref(false)
+const historyOpen = ref(false)
+
+async function reloadHistory() {
+  historyLoading.value = true
+  try {
+    const result = await get<Page<Adjustment>>(`/api/stock${query({ part: 'history', page: 1, page_size: 5 })}`)
+    historyItems.value = (result.items ?? []).slice(0, 5)
+  } catch {
+    historyItems.value = []
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function toggleHistory() {
+  historyOpen.value = !historyOpen.value
+}
+
+const loading = computed(() => boot.value || stockLoading.value)
+
 async function load() {
-  const stock = await get<{ products: Product[]; adjustments: Adjustment[] }>('/api/stock')
-  products.value = stock.products
-  history.value = stock.adjustments
-  catalog.value = await get<{ id: number; name: string; color?: string; size?: string }[]>('/api/products?active_only=true')
-  const meta = await get<{ adjustment_reasons: string[] }>('/api/meta')
-  reasons.value = meta.adjustment_reasons
-  form.store_id = session.currentStore?.id ?? 0
+  boot.value = true
+  try {
+    await Promise.all([reloadStock(), reloadHistory()])
+    catalog.value = await getItems<{ id: number; name: string; color?: string; size?: string }>(
+      `/api/products${query({ active_only: true, lookup: true })}`,
+    )
+    const meta = await get<{ adjustment_reasons: string[] }>('/api/meta')
+    reasons.value = meta.adjustment_reasons
+    form.store_id = session.currentStore?.id ?? 0
+  } finally {
+    boot.value = false
+  }
 }
 
 async function applyScan(code: string) {
@@ -80,6 +124,23 @@ async function save() {
 }
 
 onMounted(load)
+
+const viewedFields = computed(() => {
+  const row = viewed.value
+  if (!row) return []
+  return [
+    { label: 'الفرع', value: row.store_name || '—' },
+    { label: 'الاسم', value: row.name },
+    { label: 'اللون', value: row.color || '—' },
+    { label: 'المقاس', value: row.size || '—' },
+    { label: 'الرمز', value: row.sku },
+    { label: 'الكمية', value: `${qty(row.on_hand)} ${row.unit}` },
+    { label: 'حد الطلب', value: qty(row.reorder_level) },
+    { label: 'متوسط التكلفة', value: money(row.avg_cost) },
+    { label: 'قيمة المخزون', value: money(row.stock_value) },
+    { label: 'الحالة', value: row.low ? 'منخفض' : STATUS[row.status || 'ok'] },
+  ]
+})
 </script>
 
 <template>
@@ -87,40 +148,17 @@ onMounted(load)
   <button v-if="session.can('stock.write')" class="mb-3 rounded-full bg-forest px-4 py-2 text-[#f6f1e7]" type="button" @click="open = true">
     تسوية
   </button>
-  <table class="ledger">
-    <thead>
-      <tr>
-        <th>الفرع</th>
-        <th>الاسم</th>
-        <th>الرمز</th>
-        <th>الكمية</th>
-        <th>الوحدة</th>
-        <th>حد الطلب</th>
-        <th>متوسط التكلفة</th>
-        <th>قيمة المخزون</th>
-        <th>الحالة</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr v-for="(row, index) in products" :key="index">
-        <td>{{ row.store_name || '—' }}</td>
-        <td class="font-semibold">{{ productLabel(row) }}</td>
-        <td>{{ row.sku }}</td>
-        <td class="num">{{ qty(row.on_hand) }}</td>
-        <td>{{ row.unit }}</td>
-        <td class="num">{{ qty(row.reorder_level) }}</td>
-        <td class="num">{{ money(row.avg_cost) }}</td>
-        <td class="num">{{ money(row.stock_value) }}</td>
-        <td>
-          <span class="mark" :class="row.low ? 'mark-low' : `mark-${row.status || 'ok'}`">
-            {{ row.low ? 'منخفض' : STATUS[row.status || 'ok'] }}
-          </span>
-        </td>
-      </tr>
-    </tbody>
-  </table>
-  <section class="mt-6 rounded-xl border border-line bg-card p-4">
-    <h2 class="mb-3 font-semibold">آخر التسويات</h2>
+  <ReportFold
+    class="mb-6"
+    title="آخر التسويات"
+    :count="historyItems.length"
+    :open="historyOpen"
+    :loading="historyLoading"
+    @toggle="toggleHistory"
+  >
+    <template #loading>
+      <TableSkeleton :columns="6" :rows="5" />
+    </template>
     <table class="ledger">
       <thead>
         <tr>
@@ -133,7 +171,10 @@ onMounted(load)
         </tr>
       </thead>
       <tbody>
-        <tr v-for="(row, index) in history" :key="index">
+        <tr v-if="!historyItems.length">
+          <td colspan="6" class="py-6 text-center text-muted">لا توجد تسويات</td>
+        </tr>
+        <tr v-for="row in historyItems" :key="`${row.adjusted_at}-${row.name}-${row.quantity_change}`">
           <td>{{ arabicDate(row.adjusted_at) }}</td>
           <td>{{ row.name }}</td>
           <td>{{ row.reason }}{{ row.notes ? ` — ${row.notes}` : '' }}</td>
@@ -143,7 +184,51 @@ onMounted(load)
         </tr>
       </tbody>
     </table>
-  </section>
+  </ReportFold>
+  <p v-if="stockError" class="mb-3 text-bad">{{ stockError }}</p>
+  <TableSkeleton v-if="loading" :columns="9" />
+  <div v-else class="list-pane" data-infinite-root>
+    <table class="ledger">
+      <thead>
+        <tr>
+          <th>الفرع</th>
+          <th>الاسم</th>
+          <th>الرمز</th>
+          <th>الكمية</th>
+          <th>الوحدة</th>
+          <th>حد الطلب</th>
+          <th>متوسط التكلفة</th>
+          <th>قيمة المخزون</th>
+          <th>الحالة</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="row in stockItems" :key="`${row.store_id}-${row.sku}`" class="cursor-pointer" @click="viewed = row">
+          <td class="clip">{{ row.store_name || '—' }}</td>
+          <td class="clip font-semibold" :title="productLabel(row)">{{ productLabel(row) }}</td>
+          <td class="clip" :title="row.sku">{{ row.sku }}</td>
+          <td class="num">{{ qty(row.on_hand) }}</td>
+          <td>{{ row.unit }}</td>
+          <td class="num">{{ qty(row.reorder_level) }}</td>
+          <td class="num">{{ money(row.avg_cost) }}</td>
+          <td class="num">{{ money(row.stock_value) }}</td>
+          <td>
+            <span class="mark" :class="row.low ? 'mark-low' : `mark-${row.status || 'ok'}`">
+              {{ row.low ? 'منخفض' : STATUS[row.status || 'ok'] }}
+            </span>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+    <InfiniteLoader
+      :has-more="stockHasMore"
+      :busy="stockBusy"
+      :shown="stockItems.length"
+      :total="stockTotal"
+      @more="loadMoreStock"
+    />
+  </div>
+  <RecordModal v-if="viewed" :title="viewed.name" :fields="viewedFields" @close="viewed = null" />
   <Modal v-if="open" title="تسوية مخزون" @close="open = false">
     <p v-if="error" class="mb-3 text-bad">{{ error }}</p>
     <ScanBox class="mb-3" @code="applyScan" />

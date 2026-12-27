@@ -10,7 +10,7 @@ import sqlite3
 from datetime import date
 from decimal import Decimal
 
-from accounting.catalog import price_matrix
+from accounting.catalog import price_matrix, product_label
 from accounting.money import average_cost, from_cents, from_thousandths, percent
 
 
@@ -89,10 +89,34 @@ def profit_and_loss(conn: sqlite3.Connection, start: date, end: date) -> dict:
     }
 
 
-def product_performance(conn: sqlite3.Connection, start: date, end: date) -> list[dict]:
-    rows = conn.execute(
+def count_product_performance(conn: sqlite3.Connection, start: date, end: date) -> int:
+    row = conn.execute(
         """
-        SELECT p.sku, p.name, p.unit,
+        SELECT COUNT(*) AS n FROM (
+            SELECT p.id
+            FROM sale_lines sl
+            JOIN sales s ON s.id = sl.sale_id
+            JOIN products p ON p.id = sl.product_id
+            WHERE s.sold_at >= ? AND s.sold_at <= ?
+            GROUP BY p.id
+        )
+        """,
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()
+    return int(row["n"])
+
+
+def product_performance(
+    conn: sqlite3.Connection,
+    start: date,
+    end: date,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    revenue_total: Decimal | None = None,
+) -> list[dict]:
+    sql = """
+        SELECT p.sku, p.name, p.unit, p.brand, p.size, p.color,
                SUM(sl.quantity) AS quantity,
                SUM(sl.line_revenue) AS revenue,
                SUM(sl.line_cogs) AS cogs
@@ -101,11 +125,14 @@ def product_performance(conn: sqlite3.Connection, start: date, end: date) -> lis
         JOIN products p ON p.id = sl.product_id
         WHERE s.sold_at >= ? AND s.sold_at <= ?
         GROUP BY p.id
-        """,
-        (start.isoformat(), end.isoformat()),
-    )
+        ORDER BY (SUM(sl.line_revenue) - SUM(sl.line_cogs)) DESC, p.name
+    """
+    params: list[object] = [start.isoformat(), end.isoformat()]
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
     products = []
-    for row in rows:
+    for row in conn.execute(sql, params):
         revenue = from_cents(row["revenue"])
         cogs = from_cents(row["cogs"])
         gross = revenue - cogs
@@ -113,25 +140,26 @@ def product_performance(conn: sqlite3.Connection, start: date, end: date) -> lis
             {
                 "sku": row["sku"],
                 "name": row["name"],
+                "label": product_label(row),
+                "brand": row["brand"] if "brand" in row.keys() else "",
+                "size": row["size"] if "size" in row.keys() else "",
+                "color": row["color"] if "color" in row.keys() else "",
                 "unit": row["unit"],
                 "quantity": from_thousandths(row["quantity"]),
                 "revenue": revenue,
                 "cogs": cogs,
                 "gross_profit": gross,
                 "margin": percent(gross, revenue),
+                "share": percent(revenue, revenue_total) if revenue_total is not None else None,
             }
         )
-    products.sort(key=lambda item: item["gross_profit"], reverse=True)
     return products
 
 
-def inventory_rows(
-    conn: sqlite3.Connection, store_id: int | None = None, store_ids: list[int] | None = None
-) -> list[dict]:
+def _inventory_sql(
+    store_id: int | None = None, store_ids: list[int] | None = None
+) -> tuple[str, list[object]] | None:
     sql = """
-        SELECT p.sku, p.name, p.unit, p.category, p.active, p.reorder_level,
-               p.brand, p.size, p.color,
-               b.quantity, b.total_value, st.name AS store_name, b.store_id
         FROM products p
         JOIN stock_balances b ON b.product_id = p.id
         JOIN stores st ON st.id = b.store_id
@@ -143,11 +171,46 @@ def inventory_rows(
         params.append(store_id)
     elif store_ids is not None:
         if not store_ids:
-            return []
+            return None
         placeholders = ",".join("?" * len(store_ids))
         sql += f" AND b.store_id IN ({placeholders})"
         params.extend(store_ids)
-    sql += " ORDER BY p.brand, p.name, p.size, st.name"
+    return sql, params
+
+
+def count_inventory_rows(
+    conn: sqlite3.Connection, store_id: int | None = None, store_ids: list[int] | None = None
+) -> int:
+    scoped = _inventory_sql(store_id, store_ids)
+    if scoped is None:
+        return 0
+    body, params = scoped
+    row = conn.execute(f"SELECT COUNT(*) AS n {body}", params).fetchone()
+    return int(row["n"])
+
+
+def inventory_rows(
+    conn: sqlite3.Connection,
+    store_id: int | None = None,
+    store_ids: list[int] | None = None,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict]:
+    scoped = _inventory_sql(store_id, store_ids)
+    if scoped is None:
+        return []
+    body, params = scoped
+    sql = f"""
+        SELECT p.sku, p.name, p.unit, p.category, p.active, p.reorder_level,
+               p.brand, p.size, p.color,
+               b.quantity, b.total_value, st.name AS store_name, b.store_id
+        {body}
+        ORDER BY p.brand, p.name, p.size, st.name
+    """
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params = [*params, limit, offset]
     items = []
     for row in conn.execute(sql, params):
         quantity = from_thousandths(row["quantity"])
@@ -169,6 +232,15 @@ def inventory_rows(
                 "avg_cost": average_cost(row["quantity"], row["total_value"]),
                 "stock_value": value,
                 "low": bool(row["active"]) and row["quantity"] <= row["reorder_level"],
+                "status": (
+                    "inactive"
+                    if not row["active"]
+                    else "out"
+                    if row["quantity"] == 0
+                    else "low"
+                    if row["quantity"] <= row["reorder_level"]
+                    else "ok"
+                ),
             }
         )
     return items
@@ -193,26 +265,72 @@ def inventory_value(
 
 
 def low_stock(
-    conn: sqlite3.Connection, store_id: int | None = None, store_ids: list[int] | None = None
+    conn: sqlite3.Connection,
+    store_id: int | None = None,
+    store_ids: list[int] | None = None,
+    *,
+    limit: int = 8,
 ) -> list[dict]:
-    return [row for row in inventory_rows(conn, store_id, store_ids) if row["low"]]
+    return [
+        row
+        for row in inventory_rows(conn, store_id, store_ids, limit=200)
+        if row["low"]
+    ][:limit]
 
 
-def supplier_spend(conn: sqlite3.Connection, start: date, end: date) -> list[dict]:
+def inventory_by_store(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         """
+        SELECT st.name, COALESCE(SUM(b.total_value), 0) AS total
+        FROM stores st
+        JOIN stock_balances b ON b.store_id = st.id
+        GROUP BY st.id
+        HAVING total != 0
+        ORDER BY total DESC, st.name
+        """
+    )
+    return [{"name": row["name"], "stock_value": from_cents(row["total"])} for row in rows]
+
+
+def count_supplier_spend(conn: sqlite3.Connection, start: date, end: date) -> int:
+    row = conn.execute(
+        """
+        SELECT COUNT(*) AS n FROM (
+            SELECT s.id
+            FROM purchases p
+            JOIN suppliers s ON s.id = p.supplier_id
+            WHERE p.purchased_at >= ? AND p.purchased_at <= ?
+            GROUP BY s.id
+        )
+        """,
+        (start.isoformat(), end.isoformat()),
+    ).fetchone()
+    return int(row["n"])
+
+
+def supplier_spend(
+    conn: sqlite3.Connection,
+    start: date,
+    end: date,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict]:
+    sql = """
         SELECT s.name, COUNT(p.id) AS orders, COALESCE(SUM(p.total_cost), 0) AS total
         FROM purchases p
         JOIN suppliers s ON s.id = p.supplier_id
         WHERE p.purchased_at >= ? AND p.purchased_at <= ?
         GROUP BY s.id
         ORDER BY total DESC, s.name
-        """,
-        (start.isoformat(), end.isoformat()),
-    )
+    """
+    params: list[object] = [start.isoformat(), end.isoformat()]
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
     return [
         {"name": row["name"], "orders": int(row["orders"]), "total": from_cents(row["total"])}
-        for row in rows
+        for row in conn.execute(sql, params)
     ]
 
 
@@ -252,14 +370,20 @@ def stock_equation(conn: sqlite3.Connection) -> dict:
     }
 
 
-def build_report(conn: sqlite3.Connection, start: date, end: date) -> dict:
+def build_report(conn: sqlite3.Connection, start: date, end: date, *, include_tables: bool = True) -> dict:
     pnl = profit_and_loss(conn, start, end)
-    products = product_performance(conn, start, end)
-    inventory = inventory_rows(conn)
-    total_inventory = sum((row["stock_value"] for row in inventory), Decimal("0.00"))
     revenue = pnl["revenue"]
-    for product in products:
-        product["share"] = percent(product["revenue"], revenue)
+    total_inventory = inventory_value(conn)
+    if include_tables:
+        products = product_performance(conn, start, end, revenue_total=revenue)
+        inventory = inventory_rows(conn)
+        suppliers = supplier_spend(conn, start, end)
+        prices = price_matrix(conn)
+    else:
+        products = product_performance(conn, start, end, limit=8, revenue_total=revenue)
+        inventory = []
+        suppliers = supplier_spend(conn, start, end, limit=12)
+        prices = {"suppliers": [], "rows": [], "total": 0}
     sell_through = None
     if total_inventory:
         sell_through = (pnl["cogs"] / total_inventory).quantize(Decimal("0.01"))
@@ -273,9 +397,15 @@ def build_report(conn: sqlite3.Connection, start: date, end: date) -> dict:
         "products": products,
         "inventory": inventory,
         "inventory_total": total_inventory,
-        "suppliers": supplier_spend(conn, start, end),
-        "prices": price_matrix(conn),
+        "inventory_by_store": inventory_by_store(conn),
+        "suppliers": suppliers,
+        "prices": prices,
         "equation": stock_equation(conn),
         "average_sale": average_sale,
         "sell_through": sell_through,
+        "counts": {
+            "products": count_product_performance(conn, start, end),
+            "inventory": count_inventory_rows(conn),
+            "suppliers": count_supplier_spend(conn, start, end),
+        },
     }

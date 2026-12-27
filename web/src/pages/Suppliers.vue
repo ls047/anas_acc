@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import Modal from '@/components/Modal.vue'
-import { get, patch, post } from '@/lib/api'
+import RecordModal from '@/components/RecordModal.vue'
+import TableSkeleton from '@/components/TableSkeleton.vue'
+import InfiniteLoader from '@/components/InfiniteLoader.vue'
+import { useRemoteList } from '@/composables/useRemoteList'
+import { get, patch, post, query, type Page } from '@/lib/api'
 import { useSession } from '@/stores/session'
 
 type Supplier = {
@@ -17,9 +21,9 @@ type Supplier = {
 }
 
 const session = useSession()
-const rows = ref<Supplier[]>([])
 const open = ref(false)
 const editing = ref<Supplier | null>(null)
+const viewed = ref<Supplier | null>(null)
 const error = ref('')
 const form = reactive({
   name: '',
@@ -31,8 +35,12 @@ const form = reactive({
   active: true,
 })
 
+const { items, hasMore, busy, loading, pageSize, total, reload, loadMore } = useRemoteList((page, pageSize) =>
+  get<Page<Supplier>>(`/api/suppliers${query({ page, page_size: pageSize })}`),
+)
+
 async function load() {
-  rows.value = await get<Supplier[]>('/api/suppliers')
+  await reload()
 }
 
 function start(row?: Supplier) {
@@ -62,6 +70,20 @@ async function save() {
 }
 
 onMounted(load)
+
+const viewedFields = computed(() => {
+  const row = viewed.value
+  if (!row) return []
+  return [
+    { label: 'المورد', value: row.name },
+    { label: 'جهة الاتصال', value: row.contact_name || '—' },
+    { label: 'الهاتف', value: row.phone || '—' },
+    { label: 'البريد', value: row.email || '—' },
+    { label: 'العنوان', value: row.address || '—' },
+    { label: 'ملاحظات', value: row.notes || '—' },
+    { label: 'الحالة', value: row.active ? 'نشط' : 'متوقف' },
+  ]
+})
 </script>
 
 <template>
@@ -69,7 +91,8 @@ onMounted(load)
   <button v-if="session.can('suppliers.write')" class="mb-3 rounded-full bg-forest px-4 py-2 text-[#f6f1e7]" type="button" @click="start()">
     مورد جديد
   </button>
-  <table class="ledger">
+  <TableSkeleton v-if="loading" :columns="5" />
+  <table v-else class="ledger">
     <thead>
       <tr>
         <th>المورد</th>
@@ -80,17 +103,35 @@ onMounted(load)
       </tr>
     </thead>
     <tbody>
-      <tr v-for="row in rows" :key="row.id" class="cursor-pointer" @dblclick="session.can('suppliers.write') && start(row)">
-        <td class="font-semibold">{{ row.name }}</td>
-        <td>{{ row.contact_name || '—' }}</td>
+      <tr v-for="row in items" :key="row.id" class="cursor-pointer" @click="viewed = row">
+        <td class="clip font-semibold" :title="row.name">{{ row.name }}</td>
+        <td class="clip">{{ row.contact_name || '—' }}</td>
         <td>{{ row.phone || '—' }}</td>
-        <td>{{ row.email || '—' }}</td>
+        <td class="clip">{{ row.email || '—' }}</td>
         <td>
           <span class="mark" :class="row.active ? 'mark-ok' : 'mark-inactive'">{{ row.active ? 'نشط' : 'متوقف' }}</span>
         </td>
       </tr>
     </tbody>
   </table>
+  <InfiniteLoader
+    v-if="!loading"
+    :has-more="hasMore"
+    :busy="busy"
+    :shown="items.length"
+    :total="total"
+    @more="loadMore"
+  />
+  <RecordModal v-if="viewed" :title="viewed.name" :fields="viewedFields" @close="viewed = null">
+    <button
+      v-if="session.can('suppliers.write')"
+      class="rounded-full bg-forest px-4 py-2 text-[#f6f1e7]"
+      type="button"
+      @click="start(viewed); viewed = null"
+    >
+      تعديل
+    </button>
+  </RecordModal>
   <Modal v-if="open" :title="editing ? 'تعديل مورد' : 'مورد جديد'" @close="open = false">
     <p v-if="error" class="mb-3 text-bad">{{ error }}</p>
     <div class="grid gap-3 md:grid-cols-2">

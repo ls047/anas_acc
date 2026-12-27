@@ -15,7 +15,11 @@
   "dependencies": {
     "@primeuix/themes": "^1.2.1",
     "ant-design-vue": "^4.2.6",
+    "apexcharts": "^8.10.2",
+    "exceljs": "^4.4.0",
+    "html-to-image": "^2.3.34",
     "html5-qrcode": "^2.3.9",
+    "jspdf": "^4.2.1",
     "leaflet": "^1.9.4",
     "motion-v": "^1.4.0",
     "pinia": "^3.0.3",
@@ -24,6 +28,7 @@
     "vue": "^3.5.17",
     "vue-map-ui": "^0.0.18",
     "vue-router": "^4.5.1",
+    "vue3-apexcharts": "^1.11.3",
     "vuejs-jwt": "^1.1.0"
   },
   "devDependencies": {

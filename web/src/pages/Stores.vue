@@ -2,6 +2,9 @@
 import { onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import Modal from '@/components/Modal.vue'
+import TableSkeleton from '@/components/TableSkeleton.vue'
+import InfiniteLoader from '@/components/InfiniteLoader.vue'
+import { useInfinitePage } from '@/composables/useInfinitePage'
 import { get, patch, post } from '@/lib/api'
 import { useSession } from '@/stores/session'
 
@@ -19,6 +22,7 @@ const rows = ref<Store[]>([])
 const open = ref(false)
 const editing = ref<Store | null>(null)
 const error = ref('')
+const loading = ref(true)
 const form = reactive({
   name: '',
   code: '',
@@ -28,9 +32,16 @@ const form = reactive({
 })
 
 async function load() {
-  rows.value = await get<Store[]>('/api/stores')
-  await session.loadStores()
+  loading.value = true
+  try {
+    rows.value = await get<Store[]>('/api/stores')
+    await session.loadStores()
+  } finally {
+    loading.value = false
+  }
 }
+
+const { items, hasMore, busy, pageSize, loadMore } = useInfinitePage(() => rows.value)
 
 function start(row?: Store) {
   editing.value = row ?? null
@@ -60,7 +71,8 @@ onMounted(load)
 <template>
   <PageHeader title="الفروع" lede="مستودع الشركة وفروع البيع. المخزون يُحسب لكل موقع على حدة." />
   <button class="mb-3 rounded-full bg-forest px-4 py-2 text-[#f6f1e7]" type="button" @click="start()">فرع جديد</button>
-  <table class="ledger">
+  <TableSkeleton v-if="loading" :columns="5" />
+  <table v-else class="ledger">
     <thead>
       <tr>
         <th>الاسم</th>
@@ -71,15 +83,23 @@ onMounted(load)
       </tr>
     </thead>
     <tbody>
-      <tr v-for="row in rows" :key="row.id" class="cursor-pointer" @dblclick="start(row)">
+      <tr v-for="row in items" :key="row.id" class="cursor-pointer" @dblclick="start(row)">
         <td class="font-semibold">{{ row.name }}</td>
         <td>{{ row.code }}</td>
         <td>{{ row.kind === 'warehouse' ? 'مستودع' : 'فرع' }}</td>
-        <td>{{ row.address || '—' }}</td>
+        <td class="clip" :title="row.address">{{ row.address || '—' }}</td>
         <td>{{ row.active ? 'نشط' : 'متوقف' }}</td>
       </tr>
     </tbody>
   </table>
+  <InfiniteLoader
+    v-if="!loading"
+    :has-more="hasMore"
+    :busy="busy"
+    :shown="items.length"
+    :total="rows.length"
+    @more="loadMore"
+  />
   <Modal v-if="open" :title="editing ? 'تعديل فرع' : 'فرع جديد'" @close="open = false">
     <p v-if="error" class="mb-3 text-bad">{{ error }}</p>
     <div class="grid gap-3">

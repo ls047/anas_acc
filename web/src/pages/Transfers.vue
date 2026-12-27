@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import Modal from '@/components/Modal.vue'
+import RecordModal from '@/components/RecordModal.vue'
 import ScanBox from '@/components/ScanBox.vue'
-import { get, post } from '@/lib/api'
+import TableSkeleton from '@/components/TableSkeleton.vue'
+import InfiniteLoader from '@/components/InfiniteLoader.vue'
+import { useRemoteList } from '@/composables/useRemoteList'
+import { get, getItems, post, query, type Page } from '@/lib/api'
 import { arabicDate, productLabel, today } from '@/lib/format'
 import { useSession } from '@/stores/session'
 
@@ -17,10 +21,10 @@ type Transfer = {
 }
 
 const session = useSession()
-const rows = ref<Transfer[]>([])
 const products = ref<{ id: number; name: string; color?: string; size?: string }[]>([])
 const open = ref(false)
 const error = ref('')
+const viewed = ref<Transfer | null>(null)
 const form = reactive({
   from_store_id: 0,
   to_store_id: 0,
@@ -29,10 +33,14 @@ const form = reactive({
   lines: [{ product_id: 0, quantity: '1' }],
 })
 
+const { items, hasMore, busy, loading, pageSize, total, reload, loadMore } = useRemoteList((page, pageSize) =>
+  get<Page<Transfer>>(`/api/transfers${query({ page, page_size: pageSize })}`),
+)
+
 async function load() {
-  rows.value = await get<Transfer[]>('/api/transfers')
-  products.value = await get<{ id: number; name: string; color?: string; size?: string }[]>(
-    '/api/products?active_only=true',
+  await reload()
+  products.value = await getItems<{ id: number; name: string; color?: string; size?: string }>(
+    `/api/products${query({ active_only: true, lookup: true })}`,
   )
   form.from_store_id = session.currentStore?.id ?? session.stores[0]?.id ?? 0
   form.to_store_id = session.stores.find((item) => item.id !== form.from_store_id)?.id ?? 0
@@ -66,6 +74,18 @@ async function save() {
 }
 
 onMounted(load)
+
+const viewedFields = computed(() => {
+  const row = viewed.value
+  if (!row) return []
+  return [
+    { label: 'المرجع', value: row.reference },
+    { label: 'التاريخ', value: arabicDate(row.transferred_at) },
+    { label: 'من', value: row.from_name },
+    { label: 'إلى', value: row.to_name },
+    { label: 'عدد الأسطر', value: String(row.line_count) },
+  ]
+})
 </script>
 
 <template>
@@ -78,7 +98,8 @@ onMounted(load)
   >
     تحويل
   </button>
-  <table class="ledger">
+  <TableSkeleton v-if="loading" :columns="5" />
+  <table v-else class="ledger">
     <thead>
       <tr>
         <th>المرجع</th>
@@ -89,15 +110,24 @@ onMounted(load)
       </tr>
     </thead>
     <tbody>
-      <tr v-for="row in rows" :key="row.id">
-        <td class="font-semibold">{{ row.reference }}</td>
+      <tr v-for="row in items" :key="row.id" class="cursor-pointer" @click="viewed = row">
+        <td class="clip font-semibold">{{ row.reference }}</td>
         <td>{{ arabicDate(row.transferred_at) }}</td>
-        <td>{{ row.from_name }}</td>
-        <td>{{ row.to_name }}</td>
+        <td class="clip" :title="row.from_name">{{ row.from_name }}</td>
+        <td class="clip" :title="row.to_name">{{ row.to_name }}</td>
         <td class="num">{{ row.line_count }}</td>
       </tr>
     </tbody>
   </table>
+  <InfiniteLoader
+    v-if="!loading"
+    :has-more="hasMore"
+    :busy="busy"
+    :shown="items.length"
+    :total="total"
+    @more="loadMore"
+  />
+  <RecordModal v-if="viewed" :title="viewed.reference" :fields="viewedFields" @close="viewed = null" />
   <Modal v-if="open" title="تحويل مخزون" @close="open = false">
     <p v-if="error" class="mb-3 text-bad">{{ error }}</p>
     <label>من

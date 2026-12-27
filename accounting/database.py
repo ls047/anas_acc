@@ -306,13 +306,17 @@ def connect(path: str | Path, *, seed: bool = False) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout = 5000")
     init_schema(conn)
     if seed and _is_empty(conn):
-        from accounting.seed import seed_demo
+        from accounting.seed import seed_demo, seed_extra_suppliers, seed_large_demo
 
         seed_demo(conn)
+        seed_large_demo(conn)
+        seed_extra_suppliers(conn)
     elif seed:
-        from accounting.seed import migrate_english_demo
+        from accounting.seed import migrate_english_demo, seed_extra_suppliers, seed_large_demo
 
         migrate_english_demo(conn)
+        seed_large_demo(conn)
+        seed_extra_suppliers(conn)
     from accounting.access import ensure_access
 
     ensure_access(conn)

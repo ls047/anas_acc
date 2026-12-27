@@ -244,12 +244,29 @@ def update_supplier(
         )
 
 
-def list_suppliers(conn: sqlite3.Connection, *, active_only: bool = False) -> list[dict]:
+def list_suppliers(
+    conn: sqlite3.Connection,
+    *,
+    active_only: bool = False,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict]:
     sql = "SELECT * FROM suppliers"
+    params: list[object] = []
     if active_only:
         sql += " WHERE active = 1"
     sql += " ORDER BY name, id"
-    return [_supplier_dict(row) for row in conn.execute(sql)]
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+    return [_supplier_dict(row) for row in conn.execute(sql, params)]
+
+
+def count_suppliers(conn: sqlite3.Connection, *, active_only: bool = False) -> int:
+    sql = "SELECT COUNT(*) AS n FROM suppliers"
+    if active_only:
+        sql += " WHERE active = 1"
+    return int(conn.execute(sql).fetchone()["n"])
 
 
 def get_supplier(conn: sqlite3.Connection, supplier_id: int) -> dict | None:
@@ -400,25 +417,13 @@ def update_product(
         raise LedgerError(f"رمز أو باركود {clean_sku} مستخدم من قبل.") from exc
 
 
-def list_products(
-    conn: sqlite3.Connection,
+def _product_where(
     *,
     active_only: bool = False,
     search: str = "",
-    store_id: int | None = None,
-) -> list[dict]:
-    sql = """
-        SELECT p.*,
-               COALESCE(SUM(b.quantity), 0) AS quantity,
-               COALESCE(SUM(b.total_value), 0) AS total_value
-        FROM products p
-        LEFT JOIN stock_balances b ON b.product_id = p.id
-    """
+) -> tuple[str, list[object]]:
+    sql = " WHERE 1 = 1"
     params: list[object] = []
-    if store_id is not None:
-        sql += " AND b.store_id = ?"
-        params.append(store_id)
-    sql += " WHERE 1 = 1"
     if active_only:
         sql += " AND p.active = 1"
     term = search.strip()
@@ -429,23 +434,66 @@ def list_products(
         )"""
         like = f"%{term}%"
         params.extend((like, like, like, like, like, like, like))
-    sql += " GROUP BY p.id ORDER BY p.brand, p.name, p.color, p.size, p.sku"
-    return [_product_dict(row) for row in conn.execute(sql, params)]
+    return sql, params
 
 
-def get_product(conn: sqlite3.Connection, product_id: int, store_id: int | None = None) -> dict | None:
-    sql = """
+def count_products(
+    conn: sqlite3.Connection,
+    *,
+    active_only: bool = False,
+    search: str = "",
+) -> int:
+    where, params = _product_where(active_only=active_only, search=search)
+    row = conn.execute(f"SELECT COUNT(*) AS n FROM products p{where}", params).fetchone()
+    return int(row["n"])
+
+
+def list_products(
+    conn: sqlite3.Connection,
+    *,
+    active_only: bool = False,
+    search: str = "",
+    store_id: int | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict]:
+    join = "LEFT JOIN stock_balances b ON b.product_id = p.id"
+    params: list[object] = []
+    if store_id is not None:
+        join = "LEFT JOIN stock_balances b ON b.product_id = p.id AND b.store_id = ?"
+        params.append(store_id)
+    sql = f"""
         SELECT p.*,
                COALESCE(SUM(b.quantity), 0) AS quantity,
                COALESCE(SUM(b.total_value), 0) AS total_value
         FROM products p
-        LEFT JOIN stock_balances b ON b.product_id = p.id
+        {join}
     """
+    where, where_params = _product_where(active_only=active_only, search=search)
+    sql += where
+    params.extend(where_params)
+    sql += " GROUP BY p.id ORDER BY p.brand, p.name, p.color, p.size, p.sku"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+    return [_product_dict(row) for row in conn.execute(sql, params)]
+
+
+def get_product(conn: sqlite3.Connection, product_id: int, store_id: int | None = None) -> dict | None:
+    join = "LEFT JOIN stock_balances b ON b.product_id = p.id"
     params: list[object] = []
     if store_id is not None:
-        sql += " AND b.store_id = ?"
+        join = "LEFT JOIN stock_balances b ON b.product_id = p.id AND b.store_id = ?"
         params.append(store_id)
-    sql += " WHERE p.id = ? GROUP BY p.id"
+    sql = f"""
+        SELECT p.*,
+               COALESCE(SUM(b.quantity), 0) AS quantity,
+               COALESCE(SUM(b.total_value), 0) AS total_value
+        FROM products p
+        {join}
+        WHERE p.id = ?
+        GROUP BY p.id
+    """
     params.append(product_id)
     row = conn.execute(sql, params).fetchone()
     return _product_dict(row) if row else None
@@ -540,12 +588,16 @@ def price_lookup(conn: sqlite3.Connection) -> dict[int, dict[int, Decimal]]:
     return found
 
 
-def price_matrix(conn: sqlite3.Connection) -> dict:
-    suppliers = list_suppliers(conn, active_only=True)
-    products = list_products(conn, active_only=True)
+def price_matrix(conn: sqlite3.Connection, *, limit: int | None = None, offset: int = 0) -> dict:
+    products = list_products(conn, active_only=True, limit=limit, offset=offset)
+    total = count_products(conn, active_only=True)
     latest: dict[tuple[int, int], sqlite3.Row] = {}
     for row in conn.execute(_LATEST_PRICES):
         latest[(row["supplier_id"], row["product_id"])] = row
+    quoted = {supplier_id for supplier_id, _product_id in latest}
+    suppliers = [item for item in list_suppliers(conn, active_only=True) if item["id"] in quoted]
+    if not suppliers:
+        suppliers = list_suppliers(conn, active_only=True)
     rows = []
     for product in products:
         cells = []
@@ -566,31 +618,40 @@ def price_matrix(conn: sqlite3.Connection) -> dict:
                 "id": product["id"],
                 "sku": product["sku"],
                 "name": product["name"],
+                "label": product.get("label") or product["name"],
+                "color": product.get("color") or "",
+                "size": product.get("size") or "",
                 "unit": product["unit"],
                 "cells": cells,
             }
         )
-    return {"suppliers": suppliers, "rows": rows}
+    return {"suppliers": suppliers, "rows": rows, "total": total}
 
 
-def recent_prices(conn: sqlite3.Connection, *, limit: int = 12) -> list[dict]:
-    rows = conn.execute(
-        """
-        SELECT sp.effective_from, sp.unit_cost, s.name AS supplier_name, p.name AS product_name, p.sku
+def count_recent_prices(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT COUNT(*) AS n FROM supplier_prices").fetchone()["n"])
+
+
+def recent_prices(conn: sqlite3.Connection, *, limit: int | None = 12, offset: int = 0) -> list[dict]:
+    sql = """
+        SELECT sp.effective_from, sp.unit_cost, s.name AS supplier_name,
+               p.name, p.sku, p.color, p.size
         FROM supplier_prices sp
         JOIN suppliers s ON s.id = sp.supplier_id
         JOIN products p ON p.id = sp.product_id
         ORDER BY sp.id DESC
-        LIMIT ?
-        """,
-        (limit,),
-    )
+    """
+    params: list[object] = []
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+    rows = conn.execute(sql, params)
     return [
         {
             "effective_from": row["effective_from"],
             "unit_cost": from_cents(row["unit_cost"]),
             "supplier_name": row["supplier_name"],
-            "product_name": row["product_name"],
+            "product_name": product_label(row),
             "sku": row["sku"],
         }
         for row in rows

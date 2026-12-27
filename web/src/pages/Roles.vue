@@ -2,6 +2,9 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import Modal from '@/components/Modal.vue'
+import TableSkeleton from '@/components/TableSkeleton.vue'
+import InfiniteLoader from '@/components/InfiniteLoader.vue'
+import { useInfinitePage } from '@/composables/useInfinitePage'
 import { del, get, patch, post } from '@/lib/api'
 
 type Permission = { code: string; label: string; group: string }
@@ -12,6 +15,7 @@ const permissions = ref<Permission[]>([])
 const open = ref(false)
 const editing = ref<Role | null>(null)
 const error = ref('')
+const loading = ref(true)
 const form = reactive({ name: '', description: '', permissions: [] as string[] })
 const groups = computed(() => {
   const map = new Map<string, Permission[]>()
@@ -24,9 +28,16 @@ const groups = computed(() => {
 })
 
 async function load() {
-  rows.value = await get<Role[]>('/api/roles')
-  permissions.value = await get<Permission[]>('/api/permissions')
+  loading.value = true
+  try {
+    rows.value = await get<Role[]>('/api/roles')
+    permissions.value = await get<Permission[]>('/api/permissions')
+  } finally {
+    loading.value = false
+  }
 }
+
+const { items, hasMore, busy, pageSize, loadMore } = useInfinitePage(() => rows.value)
 
 function start(row?: Role) {
   editing.value = row ?? null
@@ -70,7 +81,8 @@ onMounted(load)
 <template>
   <PageHeader title="الأدوار والصلاحيات" lede="أنشئ أدوارًا وحدد صلاحيات كل دور، ثم اربط المستخدمين بها." />
   <button class="mb-3 rounded-full bg-forest px-4 py-2 text-[#f6f1e7]" type="button" @click="start()">دور جديد</button>
-  <table class="ledger">
+  <TableSkeleton v-if="loading" :columns="4" />
+  <table v-else class="ledger">
     <thead>
       <tr>
         <th>الدور</th>
@@ -80,7 +92,7 @@ onMounted(load)
       </tr>
     </thead>
     <tbody>
-      <tr v-for="row in rows" :key="row.id">
+      <tr v-for="row in items" :key="row.id">
         <td class="font-semibold">{{ row.name }}</td>
         <td>{{ row.description || '—' }}</td>
         <td class="num">{{ row.permissions.length }}</td>
@@ -91,6 +103,14 @@ onMounted(load)
       </tr>
     </tbody>
   </table>
+  <InfiniteLoader
+    v-if="!loading"
+    :has-more="hasMore"
+    :busy="busy"
+    :shown="items.length"
+    :total="rows.length"
+    @more="loadMore"
+  />
   <Modal v-if="open" :title="editing ? 'تعديل دور' : 'دور جديد'" @close="open = false">
     <p v-if="error" class="mb-3 text-bad">{{ error }}</p>
     <label>الاسم<input v-model="form.name" class="mt-1 w-full rounded-lg border border-line px-3 py-2" :disabled="Boolean(editing?.is_system)" /></label>

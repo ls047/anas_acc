@@ -12,6 +12,7 @@ from accounting.books import (
     record_sale,
 )
 from accounting.catalog import (
+    count_products,
     create_product,
     create_store,
     create_supplier,
@@ -24,7 +25,7 @@ from accounting.database import connect
 from accounting.seed import _ENGLISH_DEMO
 from accounting.errors import LedgerError
 from accounting.reports import low_stock, month_to_date, profit_and_loss, stock_equation
-from accounting.seed import seed_demo
+from accounting.seed import seed_demo, seed_extra_suppliers, seed_large_demo
 
 
 @pytest.fixture
@@ -243,3 +244,30 @@ def test_sample_shop_balances_and_low_stock(db):
     fajr = names.index("شركة الفجر للأحذية")
     assert runner["cells"][fajr]["cost"] == Decimal("28.00")
     assert runner["cells"][fajr]["cheapest"] is True
+
+
+def test_large_demo_fills_reports_and_stays_balanced(db):
+    today = date(2026, 12, 27)
+    seed_demo(db, today)
+    seed_large_demo(db, today)
+    seed_extra_suppliers(db, today)
+    product_count = db.execute("SELECT COUNT(*) AS n FROM products").fetchone()["n"]
+    sale_count = db.execute("SELECT COUNT(*) AS n FROM sales").fetchone()["n"]
+    expense_count = db.execute("SELECT COUNT(*) AS n FROM expenses").fetchone()["n"]
+    store_count = db.execute("SELECT COUNT(*) AS n FROM stores").fetchone()["n"]
+    supplier_count = db.execute("SELECT COUNT(*) AS n FROM suppliers").fetchone()["n"]
+    assert product_count >= 50
+    assert count_products(db) == product_count
+    first_page = list_products(db, limit=10, offset=0)
+    second_page = list_products(db, limit=10, offset=10)
+    assert len(first_page) == 10
+    assert [row["id"] for row in first_page] != [row["id"] for row in second_page]
+    assert sale_count >= 40
+    assert expense_count >= 10
+    assert store_count >= 5
+    assert supplier_count >= 10
+    assert stock_equation(db)["balanced"] is True
+    start, end = month_to_date(today)
+    pnl = profit_and_loss(db, start, end)
+    assert pnl["revenue"] > Decimal("1000")
+    assert pnl["sale_count"] == sale_count

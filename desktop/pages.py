@@ -333,7 +333,7 @@ class PricesPage(QWidget):
         )
         rows = []
         for row in matrix["rows"]:
-            values = [row["name"]]
+            values = [row.get("label") or row["name"]]
             for cell in row["cells"]:
                 if cell["cost"] is None:
                     values.append("—")
@@ -533,11 +533,6 @@ class StockPage(QWidget):
         transfer = QPushButton("تحويل")
         transfer.clicked.connect(self._transfer)
         layout.addWidget(button_row(transfer, add))
-        self.table = _table(
-            ["الفرع", "الاسم", "الرمز", "الكمية", "الوحدة", "حد الطلب", "متوسط التكلفة", "قيمة المخزون"],
-            numbers=(3, 5, 6, 7),
-        )
-        layout.addWidget(self.table, 1)
         history = Card("آخر التسويات")
         self.history = _table(
             ["التاريخ", "الصنف", "السبب", "الكمية", "الوحدة", "تغير القيمة"],
@@ -546,6 +541,11 @@ class StockPage(QWidget):
         )
         history.body.addWidget(self.history)
         layout.addWidget(history)
+        self.table = _table(
+            ["الفرع", "الاسم", "الرمز", "الكمية", "الوحدة", "حد الطلب", "متوسط التكلفة", "قيمة المخزون"],
+            numbers=(3, 5, 6, 7),
+        )
+        layout.addWidget(self.table, 1)
         layout.addStretch(1)
 
     def refresh(self) -> None:
@@ -579,7 +579,7 @@ class StockPage(QWidget):
                         money(row["value_change"]),
                     ]
                 }
-                for row in list_adjustments(self.conn)
+                for row in list_adjustments(self.conn, limit=5)
             ],
         )
 
@@ -816,7 +816,7 @@ class ReportsPage(QWidget):
             [
                 {
                     "values": [
-                        row["name"],
+                        row.get("label") or row["name"],
                         qty(row["quantity"]),
                         row["unit"],
                         money(row["revenue"]),
@@ -851,7 +851,7 @@ class ReportsPage(QWidget):
                 {
                     "values": [
                         row.get("store_name") or "—",
-                        row["name"],
+                        row.get("label") or row["name"],
                         qty(row["on_hand"]),
                         row["unit"],
                         cost(row["avg_cost"]),

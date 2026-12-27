@@ -23,6 +23,7 @@ from accounting.money import (
     to_rate,
     to_thousandths,
 )
+from accounting.paging import money_cents
 from accounting.validate import clean_text, parse_date, parse_money, parse_qty
 
 ADJUSTMENT_REASONS = (
@@ -230,10 +231,148 @@ def _store_ids_sql(column: str, store_ids: list[int] | None) -> tuple[str, list[
     return f" AND {column} IN ({placeholders})", list(store_ids)
 
 
-def list_purchases(conn: sqlite3.Connection, *, limit: int = 100, store_ids: list[int] | None = None) -> list[dict]:
-    extra, extra_params = _store_ids_sql("p.store_id", store_ids)
-    rows = conn.execute(
+def _purchase_filters(
+    *,
+    store_ids: list[int] | None = None,
+    q: str = "",
+    store: str = "",
+    supplier: str = "",
+    start: str = "",
+    end: str = "",
+    min_amount: str = "",
+    max_amount: str = "",
+    min_lines: str = "",
+) -> tuple[str, list[object]]:
+    extra, params = _store_ids_sql("p.store_id", store_ids)
+    term = q.strip()
+    if term:
+        extra += " AND (p.reference LIKE ? OR s.name LIKE ? OR COALESCE(st.name, '') LIKE ?)"
+        like = f"%{term}%"
+        params.extend((like, like, like))
+    if store:
+        extra += " AND COALESCE(st.name, '—') = ?"
+        params.append(store)
+    if supplier:
+        extra += " AND s.name = ?"
+        params.append(supplier)
+    if start.strip():
+        extra += " AND p.purchased_at >= ?"
+        params.append(start.strip())
+    if end.strip():
+        extra += " AND p.purchased_at <= ?"
+        params.append(end.strip())
+    low = money_cents(min_amount)
+    high = money_cents(max_amount)
+    if low is not None:
+        extra += " AND p.total_cost >= ?"
+        params.append(low)
+    if high is not None:
+        extra += " AND p.total_cost <= ?"
+        params.append(high)
+    if min_lines.strip():
+        try:
+            extra += " AND (SELECT COUNT(*) FROM purchase_lines pl WHERE pl.purchase_id = p.id) >= ?"
+            params.append(int(float(min_lines)))
+        except ValueError:
+            pass
+    return extra, params
+
+
+def count_purchases(
+    conn: sqlite3.Connection,
+    *,
+    store_ids: list[int] | None = None,
+    q: str = "",
+    store: str = "",
+    supplier: str = "",
+    start: str = "",
+    end: str = "",
+    min_amount: str = "",
+    max_amount: str = "",
+    min_lines: str = "",
+) -> int:
+    extra, params = _purchase_filters(
+        store_ids=store_ids,
+        q=q,
+        store=store,
+        supplier=supplier,
+        start=start,
+        end=end,
+        min_amount=min_amount,
+        max_amount=max_amount,
+        min_lines=min_lines,
+    )
+    row = conn.execute(
         f"""
+        SELECT COUNT(*) AS n
+        FROM purchases p
+        JOIN suppliers s ON s.id = p.supplier_id
+        LEFT JOIN stores st ON st.id = p.store_id
+        WHERE 1 = 1 {extra}
+        """,
+        params,
+    ).fetchone()
+    return int(row["n"])
+
+
+def purchase_facets(conn: sqlite3.Connection, *, store_ids: list[int] | None = None) -> dict:
+    extra, params = _store_ids_sql("p.store_id", store_ids)
+    stores = [
+        row["name"]
+        for row in conn.execute(
+            f"""
+            SELECT DISTINCT COALESCE(st.name, '—') AS name
+            FROM purchases p
+            LEFT JOIN stores st ON st.id = p.store_id
+            WHERE 1 = 1 {extra}
+            ORDER BY name
+            """,
+            params,
+        )
+    ]
+    suppliers = [
+        row["name"]
+        for row in conn.execute(
+            f"""
+            SELECT DISTINCT s.name AS name
+            FROM purchases p
+            JOIN suppliers s ON s.id = p.supplier_id
+            WHERE 1 = 1 {extra}
+            ORDER BY name
+            """,
+            params,
+        )
+    ]
+    return {"stores": stores, "suppliers": suppliers}
+
+
+def list_purchases(
+    conn: sqlite3.Connection,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    store_ids: list[int] | None = None,
+    q: str = "",
+    store: str = "",
+    supplier: str = "",
+    start: str = "",
+    end: str = "",
+    min_amount: str = "",
+    max_amount: str = "",
+    min_lines: str = "",
+) -> list[dict]:
+    extra, extra_params = _purchase_filters(
+        store_ids=store_ids,
+        q=q,
+        store=store,
+        supplier=supplier,
+        start=start,
+        end=end,
+        min_amount=min_amount,
+        max_amount=max_amount,
+        min_lines=min_lines,
+    )
+    sql = f"""
         SELECT p.*, s.name AS supplier_name, st.name AS store_name,
                (SELECT COUNT(*) FROM purchase_lines pl WHERE pl.purchase_id = p.id) AS line_count
         FROM purchases p
@@ -241,10 +380,12 @@ def list_purchases(conn: sqlite3.Connection, *, limit: int = 100, store_ids: lis
         LEFT JOIN stores st ON st.id = p.store_id
         WHERE 1 = 1 {extra}
         ORDER BY p.purchased_at DESC, p.id DESC
-        LIMIT ?
-        """,
-        (*extra_params, limit),
-    )
+    """
+    params: list[object] = list(extra_params)
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+    rows = conn.execute(sql, params)
     return [
         {
             "id": row["id"],
@@ -382,25 +523,172 @@ def record_sale(
         return sale_id
 
 
-def list_sales(conn: sqlite3.Connection, *, limit: int = 100, store_ids: list[int] | None = None) -> list[dict]:
-    extra, extra_params = _store_ids_sql("s.store_id", store_ids)
-    rows = conn.execute(
+def _sale_filters(
+    *,
+    store_ids: list[int] | None = None,
+    q: str = "",
+    store: str = "",
+    customer: str = "",
+    start: str = "",
+    end: str = "",
+    min_amount: str = "",
+    max_amount: str = "",
+    profit: str = "",
+) -> tuple[str, list[object]]:
+    extra, params = _store_ids_sql("s.store_id", store_ids)
+    term = q.strip()
+    if term:
+        extra += " AND (s.reference LIKE ? OR s.customer_name LIKE ? OR COALESCE(st.name, '') LIKE ?)"
+        like = f"%{term}%"
+        params.extend((like, like, like))
+    if store:
+        extra += " AND COALESCE(st.name, '—') = ?"
+        params.append(store)
+    if customer:
+        extra += " AND s.customer_name = ?"
+        params.append(customer)
+    if start.strip():
+        extra += " AND s.sold_at >= ?"
+        params.append(start.strip())
+    if end.strip():
+        extra += " AND s.sold_at <= ?"
+        params.append(end.strip())
+    low = money_cents(min_amount)
+    high = money_cents(max_amount)
+    if low is not None:
+        extra += " AND s.total_revenue >= ?"
+        params.append(low)
+    if high is not None:
+        extra += " AND s.total_revenue <= ?"
+        params.append(high)
+    if profit == "gain":
+        extra += " AND s.total_revenue > s.total_cogs"
+    elif profit == "loss":
+        extra += " AND s.total_revenue < s.total_cogs"
+    elif profit == "zero":
+        extra += " AND s.total_revenue = s.total_cogs"
+    return extra, params
+
+
+def count_sales(
+    conn: sqlite3.Connection,
+    *,
+    store_ids: list[int] | None = None,
+    q: str = "",
+    store: str = "",
+    customer: str = "",
+    start: str = "",
+    end: str = "",
+    min_amount: str = "",
+    max_amount: str = "",
+    profit: str = "",
+) -> int:
+    extra, params = _sale_filters(
+        store_ids=store_ids,
+        q=q,
+        store=store,
+        customer=customer,
+        start=start,
+        end=end,
+        min_amount=min_amount,
+        max_amount=max_amount,
+        profit=profit,
+    )
+    row = conn.execute(
         f"""
+        SELECT COUNT(*) AS n
+        FROM sales s
+        LEFT JOIN stores st ON st.id = s.store_id
+        WHERE 1 = 1 {extra}
+        """,
+        params,
+    ).fetchone()
+    return int(row["n"])
+
+
+def sale_facets(conn: sqlite3.Connection, *, store_ids: list[int] | None = None) -> dict:
+    extra, params = _store_ids_sql("s.store_id", store_ids)
+    stores = [
+        row["name"]
+        for row in conn.execute(
+            f"""
+            SELECT DISTINCT COALESCE(st.name, '—') AS name
+            FROM sales s
+            LEFT JOIN stores st ON st.id = s.store_id
+            WHERE 1 = 1 {extra}
+            ORDER BY name
+            """,
+            params,
+        )
+    ]
+    customers = [
+        row["name"]
+        for row in conn.execute(
+            f"""
+            SELECT DISTINCT s.customer_name AS name
+            FROM sales s
+            WHERE 1 = 1 {extra}
+            ORDER BY name
+            """,
+            params,
+        )
+        if row["name"]
+    ]
+    return {"stores": stores, "customers": customers}
+
+
+def list_sales(
+    conn: sqlite3.Connection,
+    *,
+    limit: int | None = None,
+    offset: int = 0,
+    store_ids: list[int] | None = None,
+    q: str = "",
+    store: str = "",
+    customer: str = "",
+    start: str = "",
+    end: str = "",
+    min_amount: str = "",
+    max_amount: str = "",
+    profit: str = "",
+) -> list[dict]:
+    extra, extra_params = _sale_filters(
+        store_ids=store_ids,
+        q=q,
+        store=store,
+        customer=customer,
+        start=start,
+        end=end,
+        min_amount=min_amount,
+        max_amount=max_amount,
+        profit=profit,
+    )
+    sql = f"""
         SELECT s.*, st.name AS store_name,
                (SELECT COUNT(*) FROM sale_lines sl WHERE sl.sale_id = s.id) AS line_count
         FROM sales s
         LEFT JOIN stores st ON st.id = s.store_id
         WHERE 1 = 1 {extra}
         ORDER BY s.sold_at DESC, s.id DESC
-        LIMIT ?
-        """,
-        (*extra_params, limit),
-    )
+    """
+    params: list[object] = list(extra_params)
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+    rows = conn.execute(sql, params)
     return [_sale_header(row) for row in rows]
 
 
 def get_sale(conn: sqlite3.Connection, sale_id: int) -> dict | None:
-    row = conn.execute("SELECT * FROM sales WHERE id = ?", (sale_id,)).fetchone()
+    row = conn.execute(
+        """
+        SELECT s.*, st.name AS store_name
+        FROM sales s
+        LEFT JOIN stores st ON st.id = s.store_id
+        WHERE s.id = ?
+        """,
+        (sale_id,),
+    ).fetchone()
     if row is None:
         return None
     lines = conn.execute(
@@ -509,20 +797,32 @@ def adjust_stock(
         return int(cursor.lastrowid)
 
 
-def list_adjustments(conn: sqlite3.Connection, *, limit: int = 30, store_ids: list[int] | None = None) -> list[dict]:
+def count_adjustments(conn: sqlite3.Connection, *, store_ids: list[int] | None = None) -> int:
     extra, extra_params = _store_ids_sql("a.store_id", store_ids)
-    rows = conn.execute(
-        f"""
+    row = conn.execute(
+        f"SELECT COUNT(*) AS n FROM stock_adjustments a WHERE 1 = 1 {extra}",
+        extra_params,
+    ).fetchone()
+    return int(row["n"])
+
+
+def list_adjustments(
+    conn: sqlite3.Connection, *, limit: int | None = None, offset: int = 0, store_ids: list[int] | None = None
+) -> list[dict]:
+    extra, extra_params = _store_ids_sql("a.store_id", store_ids)
+    sql = f"""
         SELECT a.*, p.name, p.sku, p.unit, p.size, p.color, st.name AS store_name
         FROM stock_adjustments a
         JOIN products p ON p.id = a.product_id
         LEFT JOIN stores st ON st.id = a.store_id
         WHERE 1 = 1 {extra}
         ORDER BY a.adjusted_at DESC, a.id DESC
-        LIMIT ?
-        """,
-        (*extra_params, limit),
-    )
+    """
+    params: list[object] = list(extra_params)
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+    rows = conn.execute(sql, params)
     return [
         {
             "id": row["id"],
@@ -597,18 +897,30 @@ def transfer_stock(
         return transfer_id
 
 
-def list_transfers(conn: sqlite3.Connection, *, limit: int = 100, store_ids: list[int] | None = None) -> list[dict]:
-    extra = ""
-    extra_params: list[object] = []
-    if store_ids is not None:
-        if not store_ids:
-            extra = " AND 1 = 0"
-        else:
-            placeholders = ",".join("?" * len(store_ids))
-            extra = f" AND (t.from_store_id IN ({placeholders}) OR t.to_store_id IN ({placeholders}))"
-            extra_params = list(store_ids) + list(store_ids)
-    rows = conn.execute(
-        f"""
+def _transfer_scope(store_ids: list[int] | None) -> tuple[str, list[object]]:
+    if store_ids is None:
+        return "", []
+    if not store_ids:
+        return " AND 1 = 0", []
+    placeholders = ",".join("?" * len(store_ids))
+    extra = f" AND (t.from_store_id IN ({placeholders}) OR t.to_store_id IN ({placeholders}))"
+    return extra, list(store_ids) + list(store_ids)
+
+
+def count_transfers(conn: sqlite3.Connection, *, store_ids: list[int] | None = None) -> int:
+    extra, extra_params = _transfer_scope(store_ids)
+    row = conn.execute(
+        f"SELECT COUNT(*) AS n FROM stock_transfers t WHERE 1 = 1 {extra}",
+        extra_params,
+    ).fetchone()
+    return int(row["n"])
+
+
+def list_transfers(
+    conn: sqlite3.Connection, *, limit: int | None = None, offset: int = 0, store_ids: list[int] | None = None
+) -> list[dict]:
+    extra, extra_params = _transfer_scope(store_ids)
+    sql = f"""
         SELECT t.*, a.name AS from_name, b.name AS to_name,
                (SELECT COUNT(*) FROM stock_transfer_lines l WHERE l.transfer_id = t.id) AS line_count
         FROM stock_transfers t
@@ -616,10 +928,12 @@ def list_transfers(conn: sqlite3.Connection, *, limit: int = 100, store_ids: lis
         JOIN stores b ON b.id = t.to_store_id
         WHERE 1 = 1 {extra}
         ORDER BY t.transferred_at DESC, t.id DESC
-        LIMIT ?
-        """,
-        (*extra_params, limit),
-    )
+    """
+    params: list[object] = list(extra_params)
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+    rows = conn.execute(sql, params)
     return [
         {
             "id": row["id"],
@@ -667,15 +981,20 @@ def delete_expense(conn: sqlite3.Connection, expense_id: int) -> None:
             raise LedgerError("هذا المصروف غير موجود.")
 
 
-def list_expenses(conn: sqlite3.Connection, *, limit: int = 100) -> list[dict]:
-    rows = conn.execute(
-        """
+def count_expenses(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT COUNT(*) AS n FROM expenses").fetchone()["n"])
+
+
+def list_expenses(conn: sqlite3.Connection, *, limit: int | None = None, offset: int = 0) -> list[dict]:
+    sql = """
         SELECT * FROM expenses
         ORDER BY spent_at DESC, id DESC
-        LIMIT ?
-        """,
-        (limit,),
-    )
+    """
+    params: list[object] = []
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend((limit, offset))
+    rows = conn.execute(sql, params)
     return [
         {
             "id": row["id"],

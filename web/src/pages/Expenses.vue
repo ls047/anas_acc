@@ -2,21 +2,27 @@
 import { onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import Modal from '@/components/Modal.vue'
-import { del, get, post } from '@/lib/api'
+import TableSkeleton from '@/components/TableSkeleton.vue'
+import InfiniteLoader from '@/components/InfiniteLoader.vue'
+import { useRemoteList } from '@/composables/useRemoteList'
+import { del, get, post, query, type Page } from '@/lib/api'
 import { arabicDate, money, today } from '@/lib/format'
 import { useSession } from '@/stores/session'
 
 type Expense = { id: number; spent_at: string; category: string; notes: string; amount: string }
 
 const session = useSession()
-const rows = ref<Expense[]>([])
 const categories = ref<string[]>([])
 const open = ref(false)
 const error = ref('')
 const form = reactive({ spent_at: today(), category: '', amount: '', notes: '' })
 
+const { items, hasMore, busy, loading, pageSize, total, reload, loadMore } = useRemoteList((page, pageSize) =>
+  get<Page<Expense>>(`/api/expenses${query({ page, page_size: pageSize })}`),
+)
+
 async function load() {
-  rows.value = await get<Expense[]>('/api/expenses')
+  await reload()
   const meta = await get<{ expense_categories: string[] }>('/api/meta')
   categories.value = meta.expense_categories
 }
@@ -45,7 +51,8 @@ onMounted(load)
   <button v-if="session.can('expenses.write')" class="mb-3 rounded-full bg-forest px-4 py-2 text-[#f6f1e7]" type="button" @click="open = true">
     مصروف جديد
   </button>
-  <table class="ledger">
+  <TableSkeleton v-if="loading" :columns="5" />
+  <table v-else class="ledger">
     <thead>
       <tr>
         <th>التاريخ</th>
@@ -56,10 +63,10 @@ onMounted(load)
       </tr>
     </thead>
     <tbody>
-      <tr v-for="row in rows" :key="row.id">
+      <tr v-for="row in items" :key="row.id">
         <td>{{ arabicDate(row.spent_at) }}</td>
         <td>{{ row.category }}</td>
-        <td>{{ row.notes || '—' }}</td>
+        <td class="clip" :title="row.notes">{{ row.notes || '—' }}</td>
         <td class="num">{{ money(row.amount) }}</td>
         <td>
           <button v-if="session.can('expenses.write')" class="text-bad" type="button" @click="remove(row.id)">حذف</button>
@@ -67,6 +74,14 @@ onMounted(load)
       </tr>
     </tbody>
   </table>
+  <InfiniteLoader
+    v-if="!loading"
+    :has-more="hasMore"
+    :busy="busy"
+    :shown="items.length"
+    :total="total"
+    @more="loadMore"
+  />
   <Modal v-if="open" title="مصروف جديد" @close="open = false">
     <p v-if="error" class="mb-3 text-bad">{{ error }}</p>
     <div class="grid gap-3">

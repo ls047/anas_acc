@@ -2,6 +2,8 @@
 import { onMounted, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import StatCard from '@/components/StatCard.vue'
+import UiSkeleton from '@/components/UiSkeleton.vue'
+import TableSkeleton from '@/components/TableSkeleton.vue'
 import { get } from '@/lib/api'
 import { arabicDate, money, qty } from '@/lib/format'
 
@@ -16,12 +18,16 @@ type Overview = {
 
 const data = ref<Overview | null>(null)
 const error = ref('')
+const loading = ref(true)
 
 onMounted(async () => {
+  loading.value = true
   try {
     data.value = await get<Overview>('/api/overview')
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : 'تعذر التحميل'
+  } finally {
+    loading.value = false
   }
 })
 </script>
@@ -29,10 +35,15 @@ onMounted(async () => {
 <template>
   <PageHeader title="نظرة عامة" lede="يُحسب المخزون بمتوسط التكلفة. يُحتسب الربح عند البيع، لا عند الشراء." />
   <p v-if="error" class="text-bad">{{ error }}</p>
+  <UiSkeleton v-if="loading" />
+  <div v-if="loading" class="mt-6 grid gap-4 lg:grid-cols-2">
+    <TableSkeleton :columns="6" :rows="5" />
+    <TableSkeleton :columns="4" :rows="5" />
+  </div>
   <p v-if="data?.demo" class="mb-4 rounded-xl bg-[#f8edd4] px-3 py-2 text-[#5c4312]">
     هذه بيانات تجريبية حتى تظهر التقارير. احذف ملف الدفاتر وأعد التشغيل قبل إدخال قيود حقيقية.
   </p>
-  <div v-if="data" class="grid gap-4 md:grid-cols-4">
+  <div v-if="data && !loading" class="grid gap-4 md:grid-cols-4">
     <StatCard title="قيمة المخزون" :value="money(data.inventory_value)" note="على الرف الآن" />
     <StatCard title="المبيعات" :value="money(data.pnl.revenue)" :note="`${data.pnl.sale_count} فاتورة هذا الشهر`" />
     <StatCard title="مجمل الربح" :value="money(data.pnl.gross_profit)" />
@@ -42,7 +53,7 @@ onMounted(async () => {
       :negative="Number(data.pnl.net_profit) < 0"
     />
   </div>
-  <div v-if="data" class="mt-6 grid gap-4 lg:grid-cols-2">
+  <div v-if="data && !loading" class="mt-6 grid gap-4 lg:grid-cols-2">
     <section class="rounded-xl border border-line bg-card p-4">
       <h2 class="mb-3 font-semibold">مخزون منخفض</h2>
       <table class="ledger">
@@ -62,7 +73,7 @@ onMounted(async () => {
           </tr>
           <tr v-for="(row, index) in data.low_stock" :key="index">
             <td>{{ row.store_name || '—' }}</td>
-            <td>{{ [row.name, row.color, row.size].filter(Boolean).join(' · ') }}</td>
+            <td class="clip" :title="[row.name, row.color, row.size].filter(Boolean).join(' · ')">{{ [row.name, row.color, row.size].filter(Boolean).join(' · ') }}</td>
             <td>{{ row.sku }}</td>
             <td class="num">{{ qty(row.on_hand) }}</td>
             <td>{{ row.unit }}</td>
@@ -86,7 +97,7 @@ onMounted(async () => {
           <tr v-for="row in data.sales" :key="row.reference">
             <td>{{ row.reference }}</td>
             <td>{{ arabicDate(row.sold_at) }}</td>
-            <td>{{ row.customer_name }}</td>
+            <td class="clip" :title="row.customer_name">{{ row.customer_name }}</td>
             <td class="num">{{ money(row.gross_profit) }}</td>
           </tr>
         </tbody>

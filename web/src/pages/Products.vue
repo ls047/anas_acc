@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import PageHeader from '@/components/PageHeader.vue'
 import Modal from '@/components/Modal.vue'
-import { get, patch, post } from '@/lib/api'
+import RecordModal from '@/components/RecordModal.vue'
+import TableSkeleton from '@/components/TableSkeleton.vue'
+import InfiniteLoader from '@/components/InfiniteLoader.vue'
+import { useRemoteList } from '@/composables/useRemoteList'
+import { get, patch, post, query, type Page } from '@/lib/api'
 import { money, productLabel, qty, STATUS } from '@/lib/format'
 import { useSession } from '@/stores/session'
 
@@ -28,11 +32,11 @@ type Product = {
 }
 
 const session = useSession()
-const rows = ref<Product[]>([])
 const search = ref('')
 const error = ref('')
 const open = ref(false)
 const editing = ref<Product | null>(null)
+const viewed = ref<Product | null>(null)
 const form = reactive({
   sku: '',
   barcode: '',
@@ -49,8 +53,12 @@ const form = reactive({
   active: true,
 })
 
+const { items, hasMore, busy, loading, pageSize, total, error: listError, reload, loadMore } = useRemoteList((page, pageSize) =>
+  get<Page<Product>>(`/api/products${query({ search: search.value, page, page_size: pageSize })}`),
+)
+
 async function load() {
-  rows.value = await get<Product[]>(`/api/products?search=${encodeURIComponent(search.value)}`)
+  await reload()
 }
 
 function start(row?: Product) {
@@ -84,6 +92,29 @@ async function save() {
 }
 
 onMounted(load)
+
+const viewedFields = computed(() => {
+  const row = viewed.value
+  if (!row) return []
+  return [
+    { label: 'الاسم', value: row.name },
+    { label: 'الماركة', value: row.brand || '—' },
+    { label: 'اللون', value: row.color || '—' },
+    { label: 'المقاس', value: row.size || '—' },
+    { label: 'الرمز', value: row.sku },
+    { label: 'الباركود', value: row.barcode },
+    { label: 'الوحدة', value: row.unit },
+    { label: 'الفئة', value: row.category || '—' },
+    { label: 'الجنس', value: row.gender || '—' },
+    { label: 'الموسم', value: row.season || '—' },
+    { label: 'الكمية', value: qty(row.on_hand) },
+    { label: 'حد الطلب', value: qty(row.reorder_level) },
+    { label: 'متوسط التكلفة', value: money(row.avg_cost) },
+    { label: 'قيمة المخزون', value: money(row.stock_value) },
+    { label: 'سعر البيع', value: money(row.selling_price) },
+    { label: 'الحالة', value: STATUS[row.status] || row.status },
+  ]
+})
 </script>
 
 <template>
@@ -95,7 +126,9 @@ onMounted(load)
       صنف جديد
     </button>
   </div>
-  <table class="ledger">
+  <p v-if="listError" class="mb-3 text-bad">{{ listError }}</p>
+  <TableSkeleton v-if="loading" :columns="13" />
+  <table v-else class="ledger">
     <thead>
       <tr>
         <th>الاسم</th>
@@ -114,23 +147,41 @@ onMounted(load)
       </tr>
     </thead>
     <tbody>
-      <tr v-for="row in rows" :key="row.id" class="cursor-pointer" @dblclick="session.can('products.write') && start(row)">
-        <td class="font-semibold">{{ productLabel(row) }}</td>
-        <td>{{ row.brand || '—' }}</td>
+      <tr v-for="row in items" :key="row.id" class="cursor-pointer" @click="viewed = row">
+        <td class="clip font-semibold" :title="productLabel(row)">{{ productLabel(row) }}</td>
+        <td class="clip" :title="row.brand">{{ row.brand || '—' }}</td>
         <td>{{ row.color || '—' }}</td>
         <td>{{ row.size || '—' }}</td>
-        <td>{{ row.sku }}</td>
-        <td>{{ row.barcode }}</td>
+        <td class="clip" :title="row.sku">{{ row.sku }}</td>
+        <td class="clip" :title="row.barcode">{{ row.barcode }}</td>
         <td>{{ row.unit }}</td>
         <td>{{ row.category || '—' }}</td>
         <td class="num">{{ qty(row.on_hand) }}</td>
         <td class="num">{{ money(row.avg_cost) }}</td>
         <td class="num">{{ money(row.stock_value) }}</td>
         <td class="num">{{ money(row.selling_price) }}</td>
-        <td><span class="mark" :class="`mark-${row.status}`">{{ STATUS[row.status] }}</span></td>
+        <td><span class="mark" :class="`mark-${row.status || 'ok'}`">{{ STATUS[row.status] || row.status || '—' }}</span></td>
       </tr>
     </tbody>
   </table>
+  <InfiniteLoader
+    v-if="!loading"
+    :has-more="hasMore"
+    :busy="busy"
+    :shown="items.length"
+    :total="total"
+    @more="loadMore"
+  />
+  <RecordModal v-if="viewed" :title="viewed.name" :fields="viewedFields" @close="viewed = null">
+    <button
+      v-if="session.can('products.write')"
+      class="rounded-full bg-forest px-4 py-2 text-[#f6f1e7]"
+      type="button"
+      @click="start(viewed); viewed = null"
+    >
+      تعديل
+    </button>
+  </RecordModal>
   <Modal v-if="open" :title="editing ? 'تعديل صنف' : 'صنف جديد'" @close="open = false">
     <p v-if="error" class="mb-3 text-bad">{{ error }}</p>
     <div class="grid gap-3 md:grid-cols-2">

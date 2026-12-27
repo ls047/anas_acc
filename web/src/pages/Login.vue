@@ -28,7 +28,7 @@ async function submit() {
 
 <template>
   <motion.div
-    class="flex min-h-screen items-center justify-center bg-forest p-6 text-[#f6f1e7]"
+    class="flex h-full items-center justify-center overflow-auto bg-forest p-6 text-[#f6f1e7]"
     :initial="{ opacity: 0, y: 24 }"
     :animate="{ opacity: 1, y: 0 }"
     :transition="{ duration: 0.5 }"
